@@ -218,6 +218,99 @@ const CaretDetector = (() => {
     };
   }
 
+  // ---- Custom editor cursor selectors ----
+  // Each entry: { selector, container (optional), getPosition }
+  const CUSTOM_CURSORS = [
+    {
+      // Google Docs (canvas-rendered)
+      // The ID element has zero dimensions; use .kix-cursor-caret with actual size.
+      // Identify current user's cursor via the #kix-current-user-cursor-caret marker.
+      name: 'google-docs',
+      match: () => location.hostname.includes('docs.google.com') && location.pathname.includes('/document/'),
+      getElement: () => {
+        // Strategy: find the marker ID, go up to container, find visible caret inside
+        const marker = document.getElementById('kix-current-user-cursor-caret');
+        if (marker) {
+          const container = marker.closest('.kix-cursor') || marker.parentElement;
+          if (container) {
+            const carets = container.querySelectorAll('.kix-cursor-caret');
+            for (const c of carets) {
+              if (c.getBoundingClientRect().height > 0) return c;
+            }
+          }
+        }
+        // Fallback: first visible .kix-cursor-caret
+        const all = document.querySelectorAll('.kix-cursor-caret');
+        for (const c of all) {
+          if (c.getBoundingClientRect().height > 0) return c;
+        }
+        return null;
+      }
+    },
+    {
+      // Google Sheets
+      name: 'google-sheets',
+      match: () => location.hostname.includes('docs.google.com') && location.pathname.includes('/spreadsheets/'),
+      selector: '.active-cell-border'
+    },
+    {
+      // CodeMirror 5
+      name: 'codemirror5',
+      selector: '.CodeMirror-cursor'
+    },
+    {
+      // CodeMirror 6
+      name: 'codemirror6',
+      selector: '.cm-cursor'
+    },
+    {
+      // Monaco Editor (VS Code web, etc.)
+      name: 'monaco',
+      selector: '.monaco-editor .cursor'
+    }
+  ];
+
+  /**
+   * Try to locate a visible custom-editor cursor element and return its position.
+   * Used as a fallback when the actual focused element is a hidden proxy.
+   */
+  function _getCaretFromCustomEditor() {
+    for (const cur of CUSTOM_CURSORS) {
+      if (cur.match && !cur.match()) continue;
+
+      let el;
+      if (cur.getElement) {
+        // Direct element lookup (e.g. by ID)
+        el = cur.getElement();
+      } else {
+        const els = document.querySelectorAll(cur.selector);
+        if (els.length === 0) continue;
+        if (cur.filter) {
+          el = cur.filter(Array.from(els));
+        } else {
+          el = Array.from(els).find(e => {
+            const r = e.getBoundingClientRect();
+            return r.width + r.height > 0;
+          });
+        }
+      }
+      if (!el) continue;
+
+      const rect = el.getBoundingClientRect();
+      // Ensure the cursor element is on-screen
+      if (rect.width + rect.height === 0) continue;
+      if (rect.top < -10 || rect.top > window.innerHeight + 10) continue;
+      if (rect.left < -10 || rect.left > window.innerWidth + 10) continue;
+
+      return {
+        x: rect.left + rect.width * 0.5,
+        y: rect.top + rect.height * 0.5,
+        _customEditor: cur.name
+      };
+    }
+    return null;
+  }
+
   /**
    * Main entry: detect caret position for the given element.
    * Returns { x, y } in viewport coordinates, or null.
@@ -228,8 +321,10 @@ const CaretDetector = (() => {
     // Skip password fields
     if (el.tagName === 'INPUT' && el.type === 'password') return null;
 
-    // Skip hidden or off-screen elements (e.g. hidden proxy inputs in Google Docs)
-    if (!_isElementVisible(el)) return null;
+    // If the element is hidden (e.g. proxy input in Google Docs), try custom cursors
+    if (!_isElementVisible(el)) {
+      return _getCaretFromCustomEditor();
+    }
 
     // contenteditable
     if (el.isContentEditable) {
@@ -248,7 +343,9 @@ const CaretDetector = (() => {
       return _getElementFallback(el);
     }
 
-    return null;
+    // Element is visible but not an input/contenteditable (e.g. keydown on <body>
+    // in Google Docs).  Try custom editor cursors as last resort.
+    return _getCaretFromCustomEditor();
   }
 
   return { detect };
