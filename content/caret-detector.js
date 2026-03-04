@@ -13,7 +13,8 @@ const CaretDetector = (() => {
   ];
 
   function _getMirror() {
-    if (_mirror && document.body.contains(_mirror)) return _mirror;
+    if (_mirror && document.body && document.body.contains(_mirror)) return _mirror;
+    if (!document.body) return null;
     _mirror = document.createElement('div');
     _mirror.id = '__tp_mirror';
     Object.assign(_mirror.style, {
@@ -30,75 +31,112 @@ const CaretDetector = (() => {
   }
 
   /**
-   * Get caret coordinates for <input> or <textarea>
-   */
-  function _getCaretFromInputable(el) {
-    const mirror = _getMirror();
-    const cs = window.getComputedStyle(el);
-
-    // Copy styles
-    for (const prop of MIRROR_STYLE_PROPS) {
-      mirror.style[prop] = cs[prop];
-    }
-
-    // Set mirror dimensions to match element
-    const rect = el.getBoundingClientRect();
-    mirror.style.width = rect.width + 'px';
-    if (el.tagName === 'INPUT') {
-      mirror.style.whiteSpace = 'nowrap';
-      mirror.style.height = 'auto';
-    } else {
-      mirror.style.height = rect.height + 'px';
-    }
-
-    // Build content up to caret position
-    const pos = el.selectionStart ?? el.value.length;
-    const textBefore = el.value.substring(0, pos);
-    const textAfter = el.value.substring(pos) || ' ';
-
-    mirror.textContent = '';
-    const beforeNode = document.createTextNode(textBefore);
-    const marker = document.createElement('span');
-    marker.textContent = textAfter.charAt(0) || '|';
-    const afterNode = document.createTextNode(textAfter.substring(1));
-
-    mirror.appendChild(beforeNode);
-    mirror.appendChild(marker);
-    mirror.appendChild(afterNode);
-
-    // Account for scroll offset
-    mirror.scrollTop = el.scrollTop;
-    mirror.scrollLeft = el.scrollLeft;
-
-    const markerRect = marker.getBoundingClientRect();
-    const mirrorRect = mirror.getBoundingClientRect();
-
-    // Convert back to page coordinates relative to the element
-    const x = rect.left + (markerRect.left - mirrorRect.left) - el.scrollLeft;
-    const y = rect.top + (markerRect.top - mirrorRect.top) - el.scrollTop;
-
-    return { x, y: y + markerRect.height * 0.5 };
-  }
-
-  /**
-   * Check if a DOMRect looks like a valid caret position
-   * (has non-zero height and isn't stuck at the viewport origin)
-   */
-  function _isUsableRect(r) {
-    return r && r.height > 0 && !(r.left === 0 && r.top === 0);
-  }
-
-  /**
    * Check if a point is reasonably inside (or near) an element's bounds
    */
   function _isInsideElement(r, elRect, margin) {
     margin = margin || 30;
-    return r.left >= elRect.left - margin && r.left <= elRect.right + margin &&
-           r.top  >= elRect.top  - margin && r.top  <= elRect.bottom + margin;
+    const px = r.left ?? r.x;
+    const py = r.top ?? r.y;
+    if (px == null || py == null) return false;
+    return px >= elRect.left - margin && px <= elRect.right + margin &&
+           py >= elRect.top  - margin && py <= elRect.bottom + margin;
   }
 
   /**
-   * Get caret coordinates for contenteditable elements
+   * Check if an element is visible and within the viewport.
+   * Filters out hidden proxy inputs (e.g. Google Docs hidden textarea).
+   */
+  function _isElementVisible(el) {
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 2 || rect.height < 2) return false;
+    // Entirely outside viewport
+    if (rect.bottom <= 0 || rect.top >= window.innerHeight) return false;
+    if (rect.right <= 0 || rect.left >= window.innerWidth) return false;
+    try {
+      const cs = window.getComputedStyle(el);
+      if (cs.opacity === '0' || cs.visibility === 'hidden') return false;
+    } catch (_) {
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * Get caret coordinates for <input> or <textarea>
+   */
+  function _getCaretFromInputable(el) {
+    const rect = el.getBoundingClientRect();
+
+    // Safely access selectionStart (throws for some input types like email)
+    let selStart;
+    try {
+      selStart = el.selectionStart;
+    } catch (_) {
+      selStart = null;
+    }
+
+    try {
+      const mirror = _getMirror();
+      if (!mirror) return null;
+
+      const cs = window.getComputedStyle(el);
+
+      // Copy styles
+      for (const prop of MIRROR_STYLE_PROPS) {
+        mirror.style[prop] = cs[prop];
+      }
+
+      // Set mirror dimensions to match element
+      mirror.style.width = rect.width + 'px';
+      if (el.tagName === 'INPUT') {
+        mirror.style.whiteSpace = 'nowrap';
+        mirror.style.height = 'auto';
+      } else {
+        mirror.style.height = rect.height + 'px';
+      }
+
+      // Build content up to caret position
+      const val = el.value || '';
+      const pos = selStart ?? val.length;
+      const textBefore = val.substring(0, pos);
+      const textAfter = val.substring(pos) || ' ';
+
+      mirror.textContent = '';
+      const beforeNode = document.createTextNode(textBefore);
+      const marker = document.createElement('span');
+      marker.textContent = textAfter.charAt(0) || '|';
+      const afterNode = document.createTextNode(textAfter.substring(1));
+
+      mirror.appendChild(beforeNode);
+      mirror.appendChild(marker);
+      mirror.appendChild(afterNode);
+
+      // Note: do NOT set mirror.scrollTop/scrollLeft here.
+      // The el.scrollLeft/scrollTop subtraction below handles scroll offset.
+      // Setting both would double-subtract the scroll amount.
+      const markerRect = marker.getBoundingClientRect();
+      const mirrorRect = mirror.getBoundingClientRect();
+
+      // Convert back to page coordinates relative to the element
+      const x = rect.left + (markerRect.left - mirrorRect.left) - el.scrollLeft;
+      const y = rect.top + (markerRect.top - mirrorRect.top) - el.scrollTop;
+      const result = { x, y: y + markerRect.height * 0.5 };
+
+      // Validate: the caret should be within (or very near) the element
+      if (_isInsideElement(result, rect, 30)) {
+        return result;
+      }
+    } catch (_) {
+      // Mirror technique failed
+    }
+
+    return null;
+  }
+
+  /**
+   * Get caret coordinates for contenteditable elements.
+   * Each method validates that the result is inside the element,
+   * so a bad (0,0) from one method falls through to the next.
    */
   function _getCaretFromContentEditable(el) {
     const sel = window.getSelection();
@@ -107,48 +145,77 @@ const CaretDetector = (() => {
     range.collapse(true);
 
     const elRect = el.getBoundingClientRect();
-    let rect = null;
 
-    // Method 1: getClientRects() — more reliable for collapsed ranges on Windows Chrome
+    // Accept a rect only if it has height and is within the element bounds
+    function _accept(r) {
+      return r && r.height > 0 && _isInsideElement(r, elRect, 30);
+    }
+
+    // Method 1: getClientRects() — most reliable for collapsed ranges
     const rects = range.getClientRects();
-    if (rects.length > 0 && _isUsableRect(rects[0])) {
-      rect = rects[0];
+    if (rects.length > 0 && _accept(rects[0])) {
+      return { x: rects[0].left, y: rects[0].top + rects[0].height * 0.5 };
     }
 
-    // Method 2: getBoundingClientRect()
-    if (!rect) {
-      const bRect = range.getBoundingClientRect();
-      if (_isUsableRect(bRect)) {
-        rect = bRect;
-      }
-    }
-
-    // Method 3: insert a temporary zero-width space to force layout
-    if (!rect) {
-      const temp = document.createElement('span');
-      temp.textContent = '\u200B';
+    // Method 2: measure the character before the caret.
+    // Non-collapsed ranges give more reliable coordinates than collapsed ones
+    // (fixes Windows Chrome returning (0,0) for collapsed ranges).
+    if (range.startContainer.nodeType === Node.TEXT_NODE && range.startOffset > 0) {
       try {
-        range.insertNode(temp);
-        const tempRect = temp.getBoundingClientRect();
-        if (_isUsableRect(tempRect)) {
-          rect = tempRect;
+        const charRange = document.createRange();
+        charRange.setStart(range.startContainer, range.startOffset - 1);
+        charRange.setEnd(range.startContainer, range.startOffset);
+        const charRects = charRange.getClientRects();
+        if (charRects.length > 0) {
+          const cr = charRects[charRects.length - 1];
+          if (cr.height > 0 && _isInsideElement({ left: cr.right, top: cr.top }, elRect, 30)) {
+            return { x: cr.right, y: cr.top + cr.height * 0.5 };
+          }
         }
-        temp.parentNode.removeChild(temp);
-      } catch (_) {
-        // insertNode can fail in some editors; ignore
-        if (temp.parentNode) temp.parentNode.removeChild(temp);
-      }
+      } catch (_) { /* ignore */ }
+    }
+
+    // Method 3: getBoundingClientRect()
+    const bRect = range.getBoundingClientRect();
+    if (_accept(bRect)) {
+      return { x: bRect.left, y: bRect.top + bRect.height * 0.5 };
+    }
+
+    // Method 4: insert a temporary zero-width space to force layout
+    const temp = document.createElement('span');
+    temp.textContent = '\u200B';
+    try {
+      range.insertNode(temp);
+      const tempRect = temp.getBoundingClientRect();
+      temp.parentNode.removeChild(temp);
       // Restore selection
+      sel.removeAllRanges();
+      sel.addRange(range);
+      if (_accept(tempRect)) {
+        return { x: tempRect.left, y: tempRect.top + tempRect.height * 0.5 };
+      }
+    } catch (_) {
+      if (temp.parentNode) temp.parentNode.removeChild(temp);
       sel.removeAllRanges();
       sel.addRange(range);
     }
 
-    if (!rect) return null;
+    return null;
+  }
 
-    // Validate: the caret should be within (or very near) the element
-    if (!_isInsideElement(rect, elRect, 30)) return null;
-
-    return { x: rect.left, y: rect.top + rect.height * 0.5 };
+  /**
+   * Fallback: approximate caret position from element bounds.
+   * Used when mirror / range methods all fail but element is clearly visible.
+   */
+  function _getElementFallback(el) {
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 10 || rect.height < 10) return null;
+    // Reject likely hidden proxy inputs (tiny, positioned at viewport origin)
+    if (rect.left <= 1 && rect.top <= 1 && rect.width < 50) return null;
+    return {
+      x: rect.left + rect.width * 0.5,
+      y: rect.top + rect.height * 0.5
+    };
   }
 
   /**
@@ -161,14 +228,24 @@ const CaretDetector = (() => {
     // Skip password fields
     if (el.tagName === 'INPUT' && el.type === 'password') return null;
 
+    // Skip hidden or off-screen elements (e.g. hidden proxy inputs in Google Docs)
+    if (!_isElementVisible(el)) return null;
+
     // contenteditable
     if (el.isContentEditable) {
-      return _getCaretFromContentEditable(el);
+      const pos = _getCaretFromContentEditable(el);
+      if (pos) return pos;
+      // Fallback only for small contenteditable areas (e.g. search boxes)
+      const rect = el.getBoundingClientRect();
+      if (rect.height < 200) return _getElementFallback(el);
+      return null;
     }
 
     // input / textarea
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
-      return _getCaretFromInputable(el);
+      const pos = _getCaretFromInputable(el);
+      if (pos) return pos;
+      return _getElementFallback(el);
     }
 
     return null;
