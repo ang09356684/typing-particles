@@ -1,9 +1,16 @@
 // particle-engine.js — Object-pool particle engine with animation loop
 
 const ParticleEngine = (() => {
+  // Effects count their speed and lifetime in steps of 1/120 s, whatever the screen's
+  // refresh rate. After a stall (hidden tab, long frame) catch up by at most 100 ms.
+  const STEP_MS = 1000 / 120;
+  const MAX_STEPS = 12;
+
   const _pool = [];
   let _activeCount = 0;
   let _rafId = null;
+  let _lastTime = null;  // time of the previous frame, null while the loop is stopped
+  let _pendingMs = 0;    // time not yet turned into steps
   let _currentEffect = null;
   let _canvasManager = null;
   let _poolSize = 300;
@@ -75,17 +82,46 @@ const ParticleEngine = (() => {
       cancelAnimationFrame(_rafId);
       _rafId = null;
     }
+    _lastTime = null;
     if (_canvasManager) {
       _canvasManager.clear();
       _canvasManager.hide();
     }
   }
 
-  function _tick() {
+  /**
+   * Steps due since the previous frame. Rounds to the nearest step and carries the
+   * rest over, so jitter on a 120 Hz screen still gives one step per frame.
+   */
+  function _stepsDue(now) {
+    if (_lastTime === null) {
+      _lastTime = now;
+      _pendingMs = 0;
+      return 1;
+    }
+    _pendingMs += now - _lastTime;
+    _lastTime = now;
+    const steps = Math.round(_pendingMs / STEP_MS);
+    if (steps > MAX_STEPS) {
+      _pendingMs = 0;
+      return MAX_STEPS;
+    }
+    _pendingMs -= steps * STEP_MS;
+    return steps;
+  }
+
+  function _tick(now) {
     _rafId = null;
 
     if (_activeCount === 0) {
       _stopLoop();
+      return;
+    }
+
+    const steps = _stepsDue(now);
+    if (steps === 0) {
+      // Faster than 120 Hz: nothing has moved, keep the last picture
+      _rafId = requestAnimationFrame(_tick);
       return;
     }
 
@@ -100,13 +136,12 @@ const ParticleEngine = (() => {
           if (!p.active) continue;
 
           // Update
-          p.effect.update(p);
-          p.life++;
-
-          if (p.life >= p.maxLife) {
-            _release(p);
-            continue;
+          for (let s = 0; s < steps && p.active; s++) {
+            p.effect.update(p);
+            p.life++;
+            if (p.life >= p.maxLife) _release(p);
           }
+          if (!p.active) continue;
 
           // Render
           p.effect.render(ctx, p);
