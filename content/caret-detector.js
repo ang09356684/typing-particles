@@ -4,13 +4,17 @@ const CaretDetector = (() => {
   let _mirror = null;
 
   const MIRROR_STYLE_PROPS = [
-    'fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'letterSpacing',
+    'fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'fontVariant', 'fontStretch',
+    'fontKerning', 'fontFeatureSettings', 'letterSpacing',
     'wordSpacing', 'textTransform', 'textIndent', 'textDecoration',
     'lineHeight', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
-    'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth',
-    'boxSizing', 'direction', 'textAlign', 'whiteSpace', 'wordWrap',
-    'overflowWrap', 'tabSize'
+    'direction', 'textAlign', 'whiteSpace', 'wordWrap',
+    'overflowWrap', 'wordBreak', 'lineBreak', 'tabSize'
   ];
+
+  // Not password: particles would show how long it is and how fast it is typed.
+  // Not checkbox, range, date and so on: they fire input events without any typing.
+  const TEXT_INPUT_TYPES = ['text', 'search', 'url', 'tel', 'email', 'number'];
 
   function _getMirror() {
     if (_mirror && _mirror.isConnected) return _mirror;
@@ -23,18 +27,18 @@ const CaretDetector = (() => {
       visibility: 'hidden',
       whiteSpace: 'pre-wrap',
       wordWrap: 'break-word',
-      overflow: 'hidden'
+      overflow: 'hidden',
+      boxSizing: 'border-box'
     });
     // The mirror holds typed text, so keep it out of the page's DOM: inside a closed
-    // shadow root, and outside <body> when the body itself is being edited.
+    // shadow root, and outside <body>, which may be edited or styled by `body > :last-child`.
     // !important: page rules such as `body > div { min-height: 100vh }` must not show it.
     const host = document.createElement('div');
     host.style.cssText = 'all:initial!important;position:absolute!important;top:0!important;' +
       'left:0!important;width:0!important;height:0!important;overflow:hidden!important;' +
       'visibility:hidden!important;pointer-events:none!important';
     host.attachShadow({ mode: 'closed' }).appendChild(_mirror);
-    const body = document.body;
-    (body && !body.isContentEditable ? body : document.documentElement).appendChild(host);
+    document.documentElement.appendChild(host);
     return _mirror;
   }
 
@@ -69,6 +73,12 @@ const CaretDetector = (() => {
     return true;
   }
 
+  /** Screen pixels per layout pixel: not 1 under a CSS transform or zoom. */
+  function _scale(screenSize, layoutSize) {
+    // Layout sizes are rounded to whole pixels, so a small difference is not a scale
+    return Math.abs(screenSize - layoutSize) < 1 ? 1 : screenSize / layoutSize;
+  }
+
   /**
    * Get caret coordinates for <input> or <textarea>
    */
@@ -94,25 +104,29 @@ const CaretDetector = (() => {
         mirror.style[prop] = cs[prop];
       }
 
-      // Set mirror dimensions to match element
-      mirror.style.width = rect.width + 'px';
-      if (el.tagName === 'INPUT') {
-        mirror.style.whiteSpace = 'nowrap';
-        mirror.style.height = 'auto';
-      } else {
-        mirror.style.height = rect.height + 'px';
-      }
+      // The mirror stands for the padding box, so that text wraps at the same place.
+      // In a <textarea> the client box is just that, without the scrollbar. In an <input>
+      // Chrome leaves the padding out of it, so work from the borders there.
+      const singleLine = el.tagName === 'INPUT';
+      const px = v => parseFloat(v) || 0;
+      const left = singleLine ? px(cs.borderLeftWidth) : el.clientLeft;
+      const top = singleLine ? px(cs.borderTopWidth) : el.clientTop;
+      const width = singleLine ? el.offsetWidth - left - px(cs.borderRightWidth) : el.clientWidth;
+      mirror.style.width = width + 'px';
+      if (singleLine) mirror.style.whiteSpace = 'pre';
 
       // Build content up to caret position
       const val = el.value || '';
       const pos = selStart ?? val.length;
       const textBefore = val.substring(0, pos);
-      const textAfter = val.substring(pos) || ' ';
+      // At the very end the marker stays empty, except on an empty line, which needs some
+      // character to get a height. A zero-width one, so that centred text does not shift.
+      const textAfter = val.substring(pos) || (/(^|\n)$/.test(val) ? '\u200B' : '');
 
       mirror.textContent = '';
       const beforeNode = document.createTextNode(textBefore);
       const marker = document.createElement('span');
-      marker.textContent = textAfter.charAt(0) || '|';
+      marker.textContent = textAfter.charAt(0);
       const afterNode = document.createTextNode(textAfter.substring(1));
 
       mirror.appendChild(beforeNode);
@@ -125,10 +139,25 @@ const CaretDetector = (() => {
       const markerRect = marker.getBoundingClientRect();
       const mirrorRect = mirror.getBoundingClientRect();
 
-      // Convert back to page coordinates relative to the element
-      const x = rect.left + (markerRect.left - mirrorRect.left) - el.scrollLeft;
-      const y = rect.top + (markerRect.top - mirrorRect.top) - el.scrollTop;
-      const result = { x, y: y + markerRect.height * 0.5 };
+      // Position inside the padding box, in layout pixels
+      const mirrorScale = _scale(mirrorRect.width, mirror.offsetWidth);
+      const markerX = cs.direction === 'rtl' ? markerRect.right : markerRect.left;
+      // Spaces at the end of a full line stick out of the box, but the caret never does
+      const innerX = Math.max(px(cs.paddingLeft), Math.min(width - px(cs.paddingRight),
+        (markerX - mirrorRect.left) / mirrorScale - el.scrollLeft));
+      let innerY;
+      if (singleLine) {
+        // The browser centres the only line in the content box
+        const height = el.offsetHeight - top - px(cs.borderBottomWidth);
+        innerY = (height + px(cs.paddingTop) - px(cs.paddingBottom)) / 2;
+      } else {
+        innerY = (markerRect.top + markerRect.height / 2 - mirrorRect.top) / mirrorScale - el.scrollTop;
+      }
+
+      const result = {
+        x: rect.left + (left + innerX) * _scale(rect.width, el.offsetWidth),
+        y: rect.top + (top + innerY) * _scale(rect.height, el.offsetHeight)
+      };
 
       // Validate: the caret should be within (or very near) the element
       if (_isInsideElement(result, rect, 30)) {
@@ -287,34 +316,26 @@ const CaretDetector = (() => {
     };
   }
 
+  /**
+   * The user's own caret in Google Docs. Other people in the document have a .kix-cursor
+   * too, so there is no guessing without the id: better no effect than one at their cursor.
+   */
+  function findDocsCaret() {
+    const own = document.getElementById('kix-current-user-cursor-caret');
+    const cursor = own && (own.closest('.kix-cursor') || own.parentElement);
+    if (!cursor) return null;
+    return Array.from(cursor.querySelectorAll('.kix-cursor-caret'))
+      .find(c => c.getBoundingClientRect().height > 0) || null;
+  }
+
   // ---- Custom editor cursor selectors ----
   // Each entry: { selector, container (optional), getPosition }
   const CUSTOM_CURSORS = [
     {
       // Google Docs (canvas-rendered)
-      // The ID element has zero dimensions; use .kix-cursor-caret with actual size.
-      // Identify current user's cursor via the #kix-current-user-cursor-caret marker.
       name: 'google-docs',
       match: () => location.hostname.includes('docs.google.com') && location.pathname.includes('/document/'),
-      getElement: () => {
-        // Strategy: find the marker ID, go up to container, find visible caret inside
-        const marker = document.getElementById('kix-current-user-cursor-caret');
-        if (marker) {
-          const container = marker.closest('.kix-cursor') || marker.parentElement;
-          if (container) {
-            const carets = container.querySelectorAll('.kix-cursor-caret');
-            for (const c of carets) {
-              if (c.getBoundingClientRect().height > 0) return c;
-            }
-          }
-        }
-        // Fallback: first visible .kix-cursor-caret
-        const all = document.querySelectorAll('.kix-cursor-caret');
-        for (const c of all) {
-          if (c.getBoundingClientRect().height > 0) return c;
-        }
-        return null;
-      }
+      getElement: findDocsCaret
     },
     {
       // Google Sheets
@@ -387,8 +408,8 @@ const CaretDetector = (() => {
   function detect(el) {
     if (!el) return null;
 
-    // Skip password fields
-    if (el.tagName === 'INPUT' && el.type === 'password') return null;
+    if (el.tagName === 'INPUT' && !TEXT_INPUT_TYPES.includes(el.type)) return null;
+    if (el.tagName === 'SELECT') return null;
 
     // If the element is hidden (e.g. proxy input in Google Docs), try custom cursors
     if (!_isElementVisible(el)) {
@@ -418,7 +439,7 @@ const CaretDetector = (() => {
     return _getCaretFromCustomEditor();
   }
 
-  return { detect };
+  return { detect, findDocsCaret };
 })();
 
 if (typeof module !== 'undefined' && module.exports) {

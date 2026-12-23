@@ -9,7 +9,7 @@ const FireflyEffect = {
   _colorsLight: ['#B45309', '#15803D', '#4D7C0F', '#92400E', '#166534'],
 
   spawn(x, y, intensity, acquire, context) {
-    const count = Math.floor((4 + Math.random() * 6) * intensity);
+    const count = Math.max(1, Math.floor((4 + Math.random() * 6) * intensity));
     const isDark = context && context.isDarkBg;
     const colors = isDark ? this._colorsDark : this._colorsLight;
 

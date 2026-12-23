@@ -67,7 +67,8 @@ const ParticleEngine = (() => {
   function spawn(x, y, intensity, context) {
     if (!_currentEffect) return;
     _currentEffect.spawn(x, y, intensity, _acquire, context);
-    if (_activeCount > 0 && _rafId === null) {
+    if (_activeCount > 0) {
+      if (_canvasManager) _canvasManager.show();
       _startLoop();
     }
   }
@@ -126,7 +127,6 @@ const ParticleEngine = (() => {
     }
 
     if (_canvasManager) {
-      _canvasManager.show();
       _canvasManager.clear();
       const ctx = _canvasManager.getCtx();
 

@@ -79,7 +79,9 @@ ParticleEngine.spawn(x, y, intensity, context)
 
 - **Closed Shadow DOM**：Canvas 被包裹在 closed shadow root 中，完全隔離，不受頁面 CSS（如 `canvas { display: none !important }`）干擾
 - **`pointer-events: none`**：所有滑鼠事件穿透到底層頁面，使用者無感覺
-- **`z-index: 2147483647`**：32-bit integer 最大值，確保粒子永遠在最上層
+- **`z-index: 2147483647`**：32-bit integer 最大值，讓粒子位於一般頁面內容之上
+- **`popover="manual"`**：modal dialog、popover 和全螢幕元素位於瀏覽器的 top layer，`z-index` 再大也蓋不過。因此 Canvas 本身也是 popover，每次產生粒子時重新顯示，成為最後開啟的一個，就會在最上層。`manual` 不會影響頁面自己的 popover、焦點和 Esc。它設在 Canvas 而不是 host 上，否則頁面若有 `::backdrop { backdrop-filter: blur(4px) }` 這類規則，整頁都會變模糊
+- **需要時才加入頁面**：第一次產生粒子時才加入 host，被頁面移除後也會再加回去
 - **`display: none`**：無粒子時完全隱藏，省去瀏覽器合成（compositing）成本
 - **`devicePixelRatio` 支援**：Canvas 物理像素設為 `viewport × dpr`，CSS 尺寸維持 viewport 大小，搭配 `ctx.setTransform(dpr, 0, 0, dpr, 0, 0)` 確保 Retina 螢幕下粒子清晰不模糊
 - **resize 響應**：監聽 `window.resize` 事件，即時調整 Canvas 尺寸
@@ -100,16 +102,23 @@ ParticleEngine.spawn(x, y, intensity, context)
 
 做法：
 1. 建立一個隱藏的 <div>（mirror div），放在 DOM 中但 visibility: hidden
-2. 將原始元素的 23 個排版相關 CSS 屬性複製到 mirror div：
-   - 字型：fontFamily, fontSize, fontWeight, fontStyle, letterSpacing, ...
-   - 間距：padding（上下左右）, border（上下左右）
-   - 排版：boxSizing, direction, textAlign, whiteSpace, wordWrap, tabSize
-3. 將 mirror div 的寬高設為與原始元素相同
+2. 將原始元素中會影響文字排版的 CSS 屬性複製到 mirror div：
+   - 字型：fontFamily, fontSize, fontWeight, fontStyle, fontVariant, fontKerning, letterSpacing, ...
+   - 間距：padding（上下左右）
+   - 排版：direction, textAlign, whiteSpace, wordWrap, tabSize
+3. 將 mirror div 的寬度設為原始元素的 padding box，不含捲軸
 4. 將游標前的文字放入 TextNode，游標後第一個字元放入 <span>（標記元素）
 5. 對 <span> 呼叫 getBoundingClientRect() 取得其位置
 6. 將 mirror div 座標系轉換回原始元素的 viewport 座標
 7. 扣除原始元素的 scrollTop / scrollLeft（處理內容捲動）
+8. 將水平位置限制在 content box 內：排滿的一行，行尾空白會超出範圍，但游標不會
 ```
+
+重要細節：
+- **事件之後才測量**：`input` 事件觸發時，瀏覽器還沒把游標捲進畫面，所以在 `setTimeout` 中讀取位置。如果頁面在這之間移除了欄位，就不畫粒子
+- **`<input>` 是垂直置中的單行文字**：垂直位置由 content box 計算，不看 mirror；並用 `white-space: pre` 保留連續空白
+- **transform 與 zoom**：先以版面像素計算位移，再依元素實際顯示大小縮放
+- **隱私**：mirror 放在 closed shadow root 內，輸入的文字不會出現在頁面 DOM
 
 ```
 Mirror Div 結構：
@@ -125,18 +134,23 @@ Mirror Div 結構：
 `contenteditable` 元素的游標可直接透過瀏覽器原生 API 取得：
 
 ```javascript
-const sel = window.getSelection();
+const root = el.getRootNode();  // 在 shadow root 內，window.getSelection() 看不到游標
+const sel = root.getSelection ? root.getSelection() : window.getSelection();
 const range = sel.getRangeAt(0).cloneRange();
 range.collapse(true);  // 折疊到游標位置
 const rect = range.getBoundingClientRect();  // 直接取得像素座標
 ```
 
 邊界情況處理：
-- **空的 contenteditable**：`getBoundingClientRect()` 會回傳全零。此時插入一個零寬空格 `\u200B` 的暫存 `<span>`，取得座標後立即移除，並還原 Selection
+- **空行，或游標在圖片、標籤旁**：`getBoundingClientRect()` 會回傳全零。此時由游標旁的節點，或空白區塊的起點推算位置。過程不插入任何內容，也不更動 Selection，因為在打字途中這樣做可能會遺失文字
 
-#### 策略三：跳過密碼欄位
+#### 策略三：Google Docs
 
-偵測到 `<input type="password">` 時直接回傳 `null`，不產生任何粒子，避免洩漏密碼長度或輸入節奏等資訊。
+Google Docs 用 canvas 繪製文字，並在 iframe 內接收輸入，因此沒有游標可以測量。頂層框架改為觀察 Docs 自己的游標元素，在它移動時產生粒子。多人共編時，只追蹤 id 為 `kix-current-user-cursor-caret` 的游標。輸入的字元取自 iframe 內的按鍵與組字事件，不會轉發給頁面。
+
+#### 會跳過的欄位
+
+偵測到 `<input type="password">` 時直接回傳 `null`，不產生任何粒子，避免洩漏密碼長度或輸入節奏等資訊。只有 `text`、`search`、`url`、`tel`、`email` 和 `number` 視為文字欄位。checkbox、滑桿、日期選擇器、`<select>` 等也會觸發 `input` 事件，但沒有人在裡面輸入文字，因此跳過。
 
 ### 粒子引擎：物件池模式
 
@@ -176,7 +190,8 @@ spawn() 被呼叫
     ▼
 _tick() 每幀執行：
     ├─ clear Canvas
-    ├─ 遍歷 pool → update + render 每個 active 粒子
+    ├─ 計算經過了幾個 1/120 秒的步
+    ├─ 遍歷 pool → 每步 update 一次，再 render 每個 active 粒子
     ├─ life >= maxLife → release
     │
     └─ activeCount === 0？
@@ -192,16 +207,18 @@ _tick() 每幀執行：
 |---|---|---|
 | `active` | boolean | 是否正在使用中 |
 | `x`, `y` | number | viewport 座標 |
-| `vx`, `vy` | number | 速度向量（px/frame） |
+| `vx`, `vy` | number | 速度向量（px/步） |
 | `size` | number | 基礎尺寸（px） |
-| `life` | number | 已存活幀數 |
-| `maxLife` | number | 最大壽命（幀） |
+| `life` | number | 已存活步數 |
+| `maxLife` | number | 最大壽命（步） |
 | `color` | string | CSS 顏色值 |
 | `alpha` | number | 透明度 0-1 |
 | `rotation` | number | 旋轉角度（radians） |
-| `rotationSpeed` | number | 每幀旋轉量 |
+| `rotationSpeed` | number | 每步旋轉量 |
 | `scale` | number | 縮放倍率 |
 | `custom` | object | 特效專用資料（每次 acquire 時重設為 `{}`） |
+
+一**步**在任何螢幕上都是 1/120 秒，因此特效速度不受螢幕更新率影響；60Hz 螢幕每幀走兩步。以下特效說明中的「幀」指的就是一步。
 
 ### 事件監聽策略
 
@@ -243,7 +260,7 @@ compositionend → _composing = false → 立即觸發一次 _onInput()
 ```javascript
 context = {
   isDarkBg: _detectIsDarkBg(target),           // 背景亮度偵測
-  char: e.data.slice(-1),                      // 最後輸入的字元
+  char: _lastChar(e.data),                     // 最後輸入的字元（一個完整 emoji 算一個）
   fontFamily: computedStyle.fontFamily,         // 輸入框的字型
   fontSize: parseFloat(computedStyle.fontSize),  // 字體大小（px）
   fontWeight: computedStyle.fontWeight           // 字重
@@ -267,7 +284,7 @@ Popup 面板                    Content Script
 
 - **儲存**：`chrome.storage.sync`（跨裝置同步，最大 100KB）
 - **即時生效**：Content Script 透過 `chrome.storage.onChanged` 監聽，收到變更立即套用，無需重載頁面
-- **無「儲存」按鈕**：Popup 中每個操作直接寫入 storage
+- **無「儲存」按鈕**：Popup 中每個操作直接寫入 storage。拖曳強度滑桿時，最多每 600 毫秒儲存一次，因為 `chrome.storage.sync` 每分鐘超過 120 次寫入就會拒絕
 
 ### 背景自適應配色
 
@@ -279,23 +296,27 @@ Popup 面板                    Content Script
 
 ```
 _detectIsDarkBg(element):
-    current = element
-    while current 存在且不是 <html>:
-        bg = getComputedStyle(current).backgroundColor
-        解析 rgba(r, g, b, a)
+    colors = []
+    從元素往上到 <html>，逐一檢查節點:
+        將背景色加入 colors
+        背景色不透明 → 停止
+        有背景圖或漸層 → 停止，無法得知顏色
 
-        if a < 0.1 → 透明，向上走訪父元素
-        else:
-            luminance = (0.299×R + 0.587×G + 0.114×B) / 255
-            return luminance < 0.5    // true = 深色背景
-        current = current.parentElement
+    if 沒有找到不透明的顏色:
+        因背景圖停止：元素文字是淺色（> 0.5）時 base = 黑色，否則為白色
+        完全沒有背景：元素或 <html> 的文字接近白色（> 0.8）時 base = 黑色，否則為白色
 
-    return false  // 預設：假設淺色背景
+    在 1×1 canvas 上先畫 base，再由後往前畫 colors
+    luminance = 該像素的 (0.299×R + 0.587×G + 0.114×B) / 255
+    return luminance < 0.5    // true = 深色背景
 ```
 
 設計要點：
-- **DOM 向上走訪**：從輸入框元素本身開始，逐層往父元素走訪，直到找到非透明的背景色
-- **透明度處理**：`rgba(..., 0)` 或極低 alpha 的元素會被跳過（視為透明）
+- **DOM 向上走訪**：從輸入框元素本身開始，經過 slot、shadow root 直到 `<html>`，找到不透明的背景色為止
+- **透明度處理**：半透明圖層會疊在後方顏色上，與瀏覽器的畫法相同
+- **支援所有 CSS 顏色**：由 canvas 轉換 `oklch()`、`lab()`、`color()` 等格式，不需自行解析
+- **以文字顏色推測**：文字必須看得清楚，所以讀不到背景時，淺色文字代表深色背景。整頁都沒有背景時，只有接近白色的文字才算，因為灰色文字在瀏覽器預設的白底上很常見；使用 `color-scheme: dark` 時，`<html>` 的文字是白色
+- **成本**：顏色與上一次按鍵不同時，才會重新讀取像素
 - **ITU-R BT.601 亮度公式**：`0.299R + 0.587G + 0.114B` 根據人眼對 RGB 三通道的敏感度加權（綠 > 紅 > 藍）
 - **閾值 0.5**：低於 0.5 判定為深色背景，高於則為淺色背景
 
@@ -334,14 +355,14 @@ _detectIsDarkBg(element):
 
 ```
 spawn（每次按鍵觸發）:
-  粒子數量 = floor((6 + random()*10) × intensity)  // 強度 0.5 時約 6-8 個
+  粒子數量 = max(1, floor((6 + random()*10) × intensity))  // 強度 0.5 時約 6-8 個
   對每個粒子:
     角度 = random() × 2π                    // 360° 隨機方向
     速度 = 2 + random() × 5                 // 2-7 px/frame
     vx = cos(角度) × 速度
     vy = sin(角度) × 速度
     大小 = 3 + random() × 5 px
-    壽命 = 25-50 幀（約 0.4-0.8 秒）
+    壽命 = 25-50 幀（約 0.2-0.4 秒）
     顏色 = 隨機選取 [金 #FFD700, 橙 #FF8C00, 白 #FFFFFF, 淺藍 #87CEEB]
 
 update（每幀）:
@@ -417,7 +438,7 @@ render:
 
 ```
 spawn:
-  粒子數量 = floor((6 + random()*8) × intensity)
+  粒子數量 = max(1, floor((6 + random()*8) × intensity))
   對每個粒子:
     初始角度 = random() × 2π
     初始距離 = 20 + random() × 30 px（在游標周圍環形分佈）
@@ -451,7 +472,7 @@ render:
 
 ```
 spawn:
-  粒子數量 = floor((4 + random()*6) × intensity)
+  粒子數量 = max(1, floor((4 + random()*6) × intensity))
   對每個粒子:
     位置 = 游標 ± random()*40 px（隨機散佈在游標附近）
     vy = -0.3 - random()*0.5                  // 微微上飄
@@ -490,7 +511,7 @@ render:
 
 ```
 spawn:
-  粒子數量 = floor((4 + random()*6) × intensity)
+  粒子數量 = max(1, floor((4 + random()*6) × intensity))
   對每個粒子:
     位置 = 游標 ± random()*16 px（散佈）
     vy = 微微向上漂移（-0.3 bias）
@@ -536,7 +557,7 @@ render:
 
 ```
 spawn:
-  粒子數量 = floor((5 + random()*8) × intensity)
+  粒子數量 = max(1, floor((5 + random()*8) × intensity))
   對每個粒子:
     vx = (random()-0.5) × 5                    // 左右隨機散射
     vy = -3 - random() × 4                     // 強力向上噴射
@@ -577,7 +598,7 @@ render:
 
 ```
 spawn:
-  粒子數量 = floor((4 + random()*6) × intensity)
+  粒子數量 = max(1, floor((4 + random()*6) × intensity))
   對每個粒子:
     位置 = 游標 ± 10px
     vy = -1.5 - random() × 2                   // 向上飄浮
@@ -620,7 +641,7 @@ render:
 
 ```
 spawn:
-  粒子數量 = floor((5 + random()*6) × intensity)
+  粒子數量 = max(1, floor((5 + random()*6) × intensity))
   對每個粒子:
     角度 = random() × 2π
     速度 = 1 + random() × 2.5
@@ -658,7 +679,7 @@ render:
 
 ```
 spawn:
-  粒子數量 = floor((8 + random()*10) × intensity)
+  粒子數量 = max(1, floor((8 + random()*10) × intensity))
   對每個粒子:
     位置 = 游標 x ± 7px, y = 游標 y
     vy = -2.5 - random()*3.5                  // 強力向上
@@ -703,7 +724,7 @@ render:
 
 ```
 spawn:
-  粒子數量 = floor((2 + random()*2) × intensity)  // 2-3 個波紋環
+  粒子數量 = max(1, floor((2 + random()*2) × intensity))  // 2-3 個波紋環
   對每個粒子 i:
     位置 = 游標（不偏移）
     大小 = 2 + i × 3（錯開初始半徑）
@@ -735,7 +756,7 @@ render:
 
 ```
 spawn:
-  粒子數量 = floor((2 + random()*2) × intensity)
+  粒子數量 = max(1, floor((2 + random()*2) × intensity))
   對每條閃電:
     生成折線路徑：從 (0,0) 出發，5-8 段
     每段長 8-15 px

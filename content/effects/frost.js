@@ -9,7 +9,7 @@ const FrostEffect = {
   _colorsLight: ['#1E40AF', '#2563EB', '#3B82F6', '#0369A1', '#1D4ED8'],
 
   spawn(x, y, intensity, acquire, context) {
-    const count = Math.floor((5 + Math.random() * 6) * intensity);
+    const count = Math.max(1, Math.floor((5 + Math.random() * 6) * intensity));
     const isDark = context && context.isDarkBg;
     const colors = isDark ? this._colorsDark : this._colorsLight;
 

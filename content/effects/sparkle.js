@@ -9,7 +9,7 @@ const SparkleEffect = {
   _colorsLight: ['#F59E0B', '#3B82F6', '#EC4899'],
 
   spawn(x, y, intensity, acquire, context) {
-    const count = Math.floor((4 + Math.random() * 6) * intensity);
+    const count = Math.max(1, Math.floor((4 + Math.random() * 6) * intensity));
     const isDark = context && context.isDarkBg;
     const colors = isDark ? this._colorsDark : this._colorsLight;
 

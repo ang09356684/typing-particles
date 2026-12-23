@@ -27,7 +27,7 @@ A Chrome Extension that displays real-time particle effect animations when users
 | Global toggle | One-click enable or disable all effects |
 | Multi-language support | Supports English / Traditional Chinese / Simplified Chinese / Japanese / Korean / Spanish, auto-detects browser locale |
 | Cross-device sync | Settings stored in `chrome.storage.sync` |
-| Supports all input fields | `<input>` / `<textarea>` / `contenteditable` |
+| Supports text fields | `<input>` / `<textarea>` / `contenteditable` |
 | Privacy protection | Automatically skips `<input type="password">` |
 | IME support | Suppressed during composition, triggered on input confirmation |
 | iframe support | `all_frames: true`, input fields within child frames also work |
@@ -113,7 +113,7 @@ typing-particles/
 │       ├── electric.js          # ⚡ Electric
 │       └── diffuse.js           # 🌀 Diffuse
 ├── shared/
-│   └── constants.js             # Default values, effect registry
+│   └── constants.js             # Default settings
 └── prototype/                   # Standalone prototype (not shipped with the Extension)
     ├── index.html
     ├── prototype.js
@@ -149,7 +149,7 @@ Each effect is a standalone JavaScript object that must implement the following 
 
 ```javascript
 const MyEffect = {
-  name: 'my-effect',           // Unique identifier (corresponds to EFFECT_REGISTRY)
+  name: 'my-effect',           // Unique identifier (the key used in EFFECTS and in the popup)
   label: 'My Effect',          // Display name (used in Popup UI)
   icon: '🎨',                  // Popup card icon
 
@@ -181,13 +181,12 @@ const MyEffect = {
 ### Steps to Add a New Effect
 
 1. Add a new JS file in `content/effects/` (e.g., `my-effect.js`), implementing the interface above
-2. Add the name to the `EFFECT_REGISTRY` array in `shared/constants.js`
-3. Add the file path to the `content_scripts.js` array in `manifest.json`
-4. Add the mapping to the `EFFECTS` object in `content/content.js`
-5. Add a button to the `effect-list` in `popup/popup.html` (with `data-i18n` attribute)
-6. Add the translation key to all `_locales/*/messages.json` files
-7. Add a button and `<script>` tag in `prototype/index.html`
-8. Add the mapping to the `EFFECTS` object in `prototype/prototype.js`
+2. Add the file path to the `content_scripts.js` array in `manifest.json`
+3. Add the mapping to the `EFFECTS` object in `content/content.js`
+4. Add a button to the `effect-list` in `popup/popup.html` (with `data-i18n` attribute)
+5. Add the translation key to all `_locales/*/messages.json` files
+6. Add a button and `<script>` tag in `prototype/index.html`
+7. Add the mapping to the `EFFECTS` object in `prototype/prototype.js`
 
 ---
 
@@ -233,7 +232,7 @@ Uses the Chrome Extension built-in `chrome.i18n` API, automatically displaying t
 | `willReadFrequently` hint | getImageData uses CPU path, faster |
 | Large font pixel step ×2 | Edge detection scan volume reduced by 75% |
 | Closed Shadow DOM | Page CSS cannot trigger reflow |
-| Background detection via DOM walk-up | One `getComputedStyle` call per input, negligible cost |
+| Background detection via DOM walk-up | One `getComputedStyle` call per ancestor up to the first opaque background, well under 0.1ms |
 
 Typical rapid typing scenario (10 keystrokes/sec): ~100 particles rendered per frame, taking approximately 0.5-1ms, well within the 16.6ms frame budget.
 
@@ -243,7 +242,7 @@ Typical rapid typing scenario (10 keystrokes/sec): ~100 particles rendered per f
 
 | Limitation | Reason |
 |---|---|
-| Google Docs / Sheets / Slides | Uses custom Canvas rendering, does not trigger standard `input` events |
+| Google Sheets / Slides | Uses custom Canvas rendering, does not trigger standard `input` events (Google Docs is supported) |
 | Input fields inside Closed Shadow DOM | Browser security policy prohibits external access to closed shadow roots |
 | Diffuse / Text Echo effects do not trigger on delete key | `e.data` is `null`, no character available to render |
 | Some highly customized rich text editors (e.g., Monaco Editor) | May use non-standard input mechanisms |

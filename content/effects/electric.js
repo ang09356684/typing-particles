@@ -9,7 +9,7 @@ const ElectricEffect = {
   _colorsLight: ['#1E40AF', '#3B82F6', '#6366F1', '#7C3AED'],
 
   spawn(x, y, intensity, acquire, context) {
-    const count = Math.floor((2 + Math.random() * 2) * intensity);
+    const count = Math.max(1, Math.floor((2 + Math.random() * 2) * intensity));
     const isDark = context && context.isDarkBg;
     const colors = isDark ? this._colorsDark : this._colorsLight;
 

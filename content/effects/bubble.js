@@ -9,7 +9,7 @@ const BubbleEffect = {
   _colorsLight: ['#0891B2', '#7C3AED', '#D97706', '#DC2626', '#16A34A', '#DB2777'],
 
   spawn(x, y, intensity, acquire, context) {
-    const count = Math.floor((4 + Math.random() * 6) * intensity);
+    const count = Math.max(1, Math.floor((4 + Math.random() * 6) * intensity));
     const isDark = context && context.isDarkBg;
     const colors = isDark ? this._colorsDark : this._colorsLight;
 

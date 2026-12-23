@@ -3,8 +3,6 @@
 (function () {
   'use strict';
 
-  const DEFAULT = { enabled: true, effect: 'burst', intensity: 0.5 };
-
   // --- i18n ---
   document.documentElement.lang = chrome.i18n.getUILanguage();
   document.querySelectorAll('[data-i18n]').forEach(el => {
@@ -18,7 +16,7 @@
   const intensityValue = document.getElementById('intensity-value');
 
   // Load saved settings
-  chrome.storage.sync.get(DEFAULT, (s) => {
+  chrome.storage.sync.get(DEFAULT_SETTINGS, (s) => {
     toggleEnabled.checked = s.enabled;
     intensitySlider.value = s.intensity;
     intensityValue.textContent = Number(s.intensity).toFixed(2);
@@ -46,9 +44,23 @@
   }
 
   // --- Intensity ---
+  // chrome.storage.sync takes 120 writes a minute and rejects the rest, so save at most
+  // every 600 ms while the slider moves
+  let saveTimer = null;
+
+  function _saveIntensity() {
+    if (saveTimer === null) return;
+    clearTimeout(saveTimer);
+    saveTimer = null;
+    chrome.storage.sync.set({ intensity: parseFloat(intensitySlider.value) });
+  }
+
   intensitySlider.addEventListener('input', () => {
-    const val = parseFloat(intensitySlider.value);
-    intensityValue.textContent = val.toFixed(2);
-    chrome.storage.sync.set({ intensity: val });
+    intensityValue.textContent = Number(intensitySlider.value).toFixed(2);
+    if (saveTimer === null) saveTimer = setTimeout(_saveIntensity, 600);
   });
+
+  // The popup may close before the timer ends. A write in pagehide is too late: it is lost.
+  window.addEventListener('blur', _saveIntensity);
+  document.addEventListener('visibilitychange', _saveIntensity);
 })();

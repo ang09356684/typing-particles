@@ -3,12 +3,6 @@
 const SettingsBridge = (() => {
   let _callback = null;
 
-  const DEFAULT_SETTINGS = {
-    enabled: true,
-    effect: 'burst',
-    intensity: 0.5
-  };
-
   function init(callback) {
     _callback = callback;
 
@@ -23,7 +17,7 @@ const SettingsBridge = (() => {
         if (area !== 'sync') return;
         const updated = {};
         for (const key in changes) {
-          updated[key] = changes[key].newValue;
+          updated[key] = changes[key].newValue ?? DEFAULT_SETTINGS[key]; // undefined when cleared
         }
         if (_callback) _callback(updated);
       });
@@ -33,7 +27,7 @@ const SettingsBridge = (() => {
     }
   }
 
-  return { init, DEFAULT_SETTINGS };
+  return { init };
 })();
 
 if (typeof module !== 'undefined' && module.exports) {

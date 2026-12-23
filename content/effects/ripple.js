@@ -6,7 +6,7 @@ const RippleEffect = {
   icon: '🌊',
 
   spawn(x, y, intensity, acquire, context) {
-    const count = Math.floor((2 + Math.random() * 2) * intensity); // 2-3 rings
+    const count = Math.max(1, Math.floor((2 + Math.random() * 2) * intensity)); // 2-3 rings
     const isDark = context && context.isDarkBg;
 
     for (let i = 0; i < count; i++) {

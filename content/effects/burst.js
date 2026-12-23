@@ -9,7 +9,7 @@ const BurstEffect = {
   _colorsLight: ['#B45309', '#C2410C', '#7C3AED', '#0369A1'],
 
   spawn(x, y, intensity, acquire, context) {
-    const count = Math.floor((6 + Math.random() * 10) * intensity);
+    const count = Math.max(1, Math.floor((6 + Math.random() * 10) * intensity));
     const isDark = context && context.isDarkBg;
     const colors = isDark ? this._colorsDark : this._colorsLight;
 

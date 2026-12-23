@@ -79,7 +79,9 @@ Key design points:
 
 - **Closed Shadow DOM**: The Canvas is wrapped in a closed shadow root, fully isolated and unaffected by page CSS (e.g., `canvas { display: none !important }`)
 - **`pointer-events: none`**: All mouse events pass through to the underlying page, completely transparent to the user
-- **`z-index: 2147483647`**: Maximum 32-bit integer value, ensuring particles are always on the topmost layer
+- **`z-index: 2147483647`**: Maximum 32-bit integer value, keeping particles above everything in the normal page
+- **`popover="manual"`**: Modal dialogs, popovers and fullscreen elements sit in the browser's top layer, which no `z-index` can reach. The Canvas is a popover too, shown again for every burst so that it is the last one opened and therefore on top. `manual` leaves the page's own popovers, focus and Esc alone. It is set on the Canvas and not on the host: a page rule such as `::backdrop { backdrop-filter: blur(4px) }` would otherwise blur the whole page
+- **Added when needed**: The host is added to the page at the first burst, and again if the page removes it
 - **`display: none`**: Fully hidden when no particles are present, eliminating browser compositing cost
 - **`devicePixelRatio` support**: Canvas physical pixels are set to `viewport × dpr`, CSS dimensions remain at viewport size, combined with `ctx.setTransform(dpr, 0, 0, dpr, 0, 0)` to ensure particles are crisp on Retina displays
 - **resize response**: Listens for `window.resize` events to adjust Canvas dimensions in real time
@@ -100,16 +102,23 @@ Original <input>:  "Hello World|"   (| = caret position)
 
 Approach:
 1. Create a hidden <div> (mirror div), placed in the DOM but with visibility: hidden
-2. Copy 23 layout-related CSS properties from the original element to the mirror div:
-   - Font: fontFamily, fontSize, fontWeight, fontStyle, letterSpacing, ...
-   - Spacing: padding (top/bottom/left/right), border (top/bottom/left/right)
-   - Layout: boxSizing, direction, textAlign, whiteSpace, wordWrap, tabSize
-3. Set the mirror div's width and height to match the original element
+2. Copy the CSS properties that affect text layout from the original element to the mirror div:
+   - Font: fontFamily, fontSize, fontWeight, fontStyle, fontVariant, fontKerning, letterSpacing, ...
+   - Spacing: padding (top/bottom/left/right)
+   - Layout: direction, textAlign, whiteSpace, wordWrap, tabSize
+3. Set the mirror div's width to the original element's padding box, without its scrollbar
 4. Place text before the caret into a TextNode, and the first character after the caret into a <span> (marker element)
 5. Call getBoundingClientRect() on the <span> to get its position
 6. Convert the mirror div's coordinate system back to the original element's viewport coordinates
 7. Subtract the original element's scrollTop / scrollLeft (to handle content scrolling)
+8. Keep the result inside the content box horizontally: spaces at the end of a full line stick out of it, but the caret does not
 ```
+
+Details that matter:
+- **Measured after the event**: the `input` event fires before the browser scrolls the caret into view, so the position is read in a `setTimeout`. If the page removed the field in the meantime, nothing is drawn
+- **`<input>` is one centred line**: the vertical position comes from the content box, not from the mirror, and `white-space: pre` keeps repeated spaces
+- **Transform and zoom**: the offset is measured in layout pixels, then scaled by the element's rendered size
+- **Privacy**: the mirror sits in a closed shadow root, so typed text never appears in the page's DOM
 
 ```
 Mirror Div structure:
@@ -125,18 +134,23 @@ Mirror Div structure:
 The caret in `contenteditable` elements can be obtained directly via native browser APIs:
 
 ```javascript
-const sel = window.getSelection();
+const root = el.getRootNode();  // Inside a shadow root, window.getSelection() does not see the caret
+const sel = root.getSelection ? root.getSelection() : window.getSelection();
 const range = sel.getRangeAt(0).cloneRange();
 range.collapse(true);  // Collapse to caret position
 const rect = range.getBoundingClientRect();  // Directly get pixel coordinates
 ```
 
 Edge case handling:
-- **Empty contenteditable**: `getBoundingClientRect()` returns all zeros. In this case, a temporary `<span>` containing a zero-width space `\u200B` is inserted, the coordinates are obtained, then the span is immediately removed and the Selection is restored
+- **Empty line, or caret next to an image or chip**: `getBoundingClientRect()` returns all zeros. The position is then worked out from the nodes next to the caret, or from the start of the empty block. Nothing is inserted and the Selection is not changed: doing either while someone types can lose text
 
-#### Strategy 3: Skip Password Fields
+#### Strategy 3: Google Docs
 
-When `<input type="password">` is detected, `null` is returned immediately, producing no particles, to avoid leaking information such as password length or typing rhythm.
+Google Docs draws text on a canvas and takes input in an iframe, so there is no caret to measure. The top frame watches Docs' own cursor element instead and spawns particles when it moves. When several people edit, only the cursor with the id `kix-current-user-cursor-caret` is followed. The typed character is read from the iframe's key and composition events, which are never forwarded to the page.
+
+#### Fields That Are Skipped
+
+`<input type="password">` returns `null` immediately, producing no particles, to avoid leaking information such as password length or typing rhythm. Only `text`, `search`, `url`, `tel`, `email` and `number` inputs count as text fields. Checkboxes, sliders, date pickers, `<select>` and the like fire `input` events too, but nobody types text into them.
 
 ### Particle Engine: Object Pool Pattern
 
@@ -176,7 +190,8 @@ spawn() is called
     ▼
 _tick() executes each frame:
     ├─ clear Canvas
-    ├─ Iterate pool → update + render each active particle
+    ├─ Work out how many 1/120 s steps have passed
+    ├─ Iterate pool → update once per step, then render each active particle
     ├─ life >= maxLife → release
     │
     └─ activeCount === 0?
@@ -192,16 +207,18 @@ Each particle object contains the following fields, shared across all effects:
 |---|---|---|
 | `active` | boolean | Whether currently in use |
 | `x`, `y` | number | Viewport coordinates |
-| `vx`, `vy` | number | Velocity vector (px/frame) |
+| `vx`, `vy` | number | Velocity vector (px/step) |
 | `size` | number | Base size (px) |
-| `life` | number | Frames survived |
-| `maxLife` | number | Maximum lifetime (frames) |
+| `life` | number | Steps survived |
+| `maxLife` | number | Maximum lifetime (steps) |
 | `color` | string | CSS color value |
 | `alpha` | number | Opacity 0-1 |
 | `rotation` | number | Rotation angle (radians) |
-| `rotationSpeed` | number | Rotation per frame |
+| `rotationSpeed` | number | Rotation per step |
 | `scale` | number | Scale multiplier |
 | `custom` | object | Effect-specific data (reset to `{}` on each acquire) |
+
+A **step** is 1/120 s on every screen, so effects run at the same speed at any refresh rate. A 60 Hz screen runs two steps per frame. Where the effect descriptions below say "frame", they mean one step.
 
 ### Event Listening Strategy
 
@@ -243,7 +260,7 @@ On each input event, `content.js` assembles context including background brightn
 ```javascript
 context = {
   isDarkBg: _detectIsDarkBg(target),           // Background brightness detection
-  char: e.data.slice(-1),                      // Last typed character
+  char: _lastChar(e.data),                     // Last typed character (a whole emoji counts as one)
   fontFamily: computedStyle.fontFamily,         // Input field's font
   fontSize: parseFloat(computedStyle.fontSize),  // Font size (px)
   fontWeight: computedStyle.fontWeight           // Font weight
@@ -268,7 +285,7 @@ Popup Panel                      Content Script
 
 - **Storage**: `chrome.storage.sync` (cross-device sync, 100KB max)
 - **Instant effect**: Content Script listens via `chrome.storage.onChanged`, applies changes immediately upon receiving them, no page reload needed
-- **No "Save" button**: Every action in the Popup writes directly to storage
+- **No "Save" button**: Every action in the Popup writes directly to storage. While the intensity slider moves, it saves at most every 600 ms, because `chrome.storage.sync` rejects more than 120 writes a minute
 
 ### Background Adaptive Color Detection
 
@@ -280,23 +297,27 @@ Many effects use light colors (white, light cyan, light yellow-green) that look 
 
 ```
 _detectIsDarkBg(element):
-    current = element
-    while current exists and is not <html>:
-        bg = getComputedStyle(current).backgroundColor
-        parse rgba(r, g, b, a)
+    colors = []
+    for each node from the element up to <html>:
+        add its background color to colors
+        if that color is opaque → stop
+        if it has a background image or gradient → stop, its color is unknown
 
-        if a < 0.1 → transparent, walk up to parent
-        else:
-            luminance = (0.299×R + 0.587×G + 0.114×B) / 255
-            return luminance < 0.5    // true = dark background
-        current = current.parentElement
+    if no opaque color was found:
+        after an image:       base = black if the element's text is light (> 0.5), otherwise white
+        no background at all: base = black if the element's or <html>'s text is near white (> 0.8), otherwise white
 
-    return false  // default: assume light background
+    paint base, then colors from back to front, onto a 1×1 canvas
+    luminance = (0.299×R + 0.587×G + 0.114×B) / 255 of that pixel
+    return luminance < 0.5    // true = dark background
 ```
 
 Key points:
-- **DOM tree walk-up**: Starts from the input element itself and walks up through parent elements until a non-transparent background is found
-- **Transparency handling**: Elements with `rgba(..., 0)` or very low alpha are skipped (treated as transparent)
+- **DOM tree walk-up**: Starts from the input element itself and goes up through slots, shadow roots and `<html>` until an opaque background is found
+- **Transparency handling**: Half-transparent layers are painted over what is behind them, as the browser does
+- **Any CSS color**: The canvas converts `oklch()`, `lab()`, `color()` and the rest, so no color parsing is needed
+- **Text color as a hint**: Text must be readable, so light text means a dark background when the background itself cannot be read. On a page without any background only near-white text counts, because grey text is common on the browser's default white; with `color-scheme: dark` the text of `<html>` is white
+- **Cost**: The pixel is only read again when the colors differ from the previous keystroke
 - **ITU-R BT.601 luminance formula**: `0.299R + 0.587G + 0.114B` weights human visual sensitivity to RGB channels (green > red > blue)
 - **Threshold 0.5**: Below 0.5 = dark background, above = light background
 
@@ -335,14 +356,14 @@ Effects with white inner cores (Electric, Firefly, Vortex, Bubble) switch their 
 
 ```
 spawn (triggered on each keystroke):
-  particle count = floor((6 + random()*10) × intensity)  // ~6-8 at intensity 0.5
+  particle count = max(1, floor((6 + random()*10) × intensity))  // ~6-8 at intensity 0.5
   For each particle:
     angle = random() × 2π                    // Random direction across 360°
     speed = 2 + random() × 5                 // 2-7 px/frame
     vx = cos(angle) × speed
     vy = sin(angle) × speed
     size = 3 + random() × 5 px
-    lifetime = 25-50 frames (~0.4-0.8 seconds)
+    lifetime = 25-50 frames (~0.2-0.4 seconds)
     color = random pick from [gold #FFD700, orange #FF8C00, white #FFFFFF, light blue #87CEEB]
 
 update (each frame):
@@ -418,7 +439,7 @@ render:
 
 ```
 spawn:
-  particle count = floor((6 + random()*8) × intensity)
+  particle count = max(1, floor((6 + random()*8) × intensity))
   For each particle:
     initial angle = random() × 2π
     initial distance = 20 + random() × 30 px (ring distribution around caret)
@@ -452,7 +473,7 @@ render:
 
 ```
 spawn:
-  particle count = floor((4 + random()*6) × intensity)
+  particle count = max(1, floor((4 + random()*6) × intensity))
   For each particle:
     position = caret ± random()*40 px (randomly scattered near the caret)
     vy = -0.3 - random()*0.5                  // Gentle upward drift
@@ -491,7 +512,7 @@ render:
 
 ```
 spawn:
-  particle count = floor((4 + random()*6) × intensity)
+  particle count = max(1, floor((4 + random()*6) × intensity))
   For each particle:
     position = caret ± random()*16 px (scattered)
     vy = slight upward drift (-0.3 bias)
@@ -537,7 +558,7 @@ render:
 
 ```
 spawn:
-  particle count = floor((5 + random()*8) × intensity)
+  particle count = max(1, floor((5 + random()*8) × intensity))
   For each particle:
     vx = (random()-0.5) × 5                    // Random left/right scatter
     vy = -3 - random() × 4                     // Strong upward launch
@@ -578,7 +599,7 @@ render:
 
 ```
 spawn:
-  particle count = floor((4 + random()*6) × intensity)
+  particle count = max(1, floor((4 + random()*6) × intensity))
   For each particle:
     position = caret ± 10px
     vy = -1.5 - random() × 2                   // Float upward
@@ -621,7 +642,7 @@ render:
 
 ```
 spawn:
-  particle count = floor((5 + random()*6) × intensity)
+  particle count = max(1, floor((5 + random()*6) × intensity))
   For each particle:
     angle = random() × 2π
     speed = 1 + random() × 2.5
@@ -659,7 +680,7 @@ render:
 
 ```
 spawn:
-  particle count = floor((8 + random()*10) × intensity)
+  particle count = max(1, floor((8 + random()*10) × intensity))
   For each particle:
     position = caret x ± 7px, y = caret y
     vy = -2.5 - random()*3.5                  // Strong upward force
@@ -704,7 +725,7 @@ render:
 
 ```
 spawn:
-  particle count = floor((2 + random()*2) × intensity)  // 2-3 ripple rings
+  particle count = max(1, floor((2 + random()*2) × intensity))  // 2-3 ripple rings
   For each particle i:
     position = caret (no offset)
     size = 2 + i × 3 (staggered initial radius)
@@ -736,7 +757,7 @@ render:
 
 ```
 spawn:
-  particle count = floor((2 + random()*2) × intensity)
+  particle count = max(1, floor((2 + random()*2) × intensity))
   For each lightning bolt:
     Generate polyline path: starting from (0,0), 5-8 segments
     Each segment length 8-15 px

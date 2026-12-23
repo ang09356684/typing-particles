@@ -9,7 +9,7 @@ const VortexEffect = {
   _colorsLight: ['#7C3AED', '#6D28D9', '#4F46E5', '#0891B2', '#A21CAF', '#4338CA'],
 
   spawn(x, y, intensity, acquire, context) {
-    const count = Math.floor((6 + Math.random() * 8) * intensity);
+    const count = Math.max(1, Math.floor((6 + Math.random() * 8) * intensity));
     const isDark = context && context.isDarkBg;
     const colors = isDark ? this._colorsDark : this._colorsLight;
 

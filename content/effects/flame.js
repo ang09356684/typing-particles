@@ -6,7 +6,7 @@ const FlameEffect = {
   icon: '🔥',
 
   spawn(x, y, intensity, acquire, context) {
-    const count = Math.floor((8 + Math.random() * 10) * intensity);
+    const count = Math.max(1, Math.floor((8 + Math.random() * 10) * intensity));
 
     for (let i = 0; i < count; i++) {
       const p = acquire();

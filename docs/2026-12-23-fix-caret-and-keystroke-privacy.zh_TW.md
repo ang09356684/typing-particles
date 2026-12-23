@@ -109,15 +109,39 @@ Docs 在選字過程中就會顯示文字，按下確認時游標可能不再移
 - **Google Docs 的「擴散漸層」**：還沒在真實 Docs 上看過。它和「文字迴響」用同一個字元來源。
 - 真正的 ProseMirror、Lexical、Quill 編輯器，以及 Windows 版 Chrome：只模擬過對應的 DOM 或行為。
 
-## 已知但這次沒處理
+## 後續修正
 
-- 較高的 input、有連續空白的 input、有 padding 的 textarea：粒子位置會偏。
-- 強度調到 0.1–0.2 時，部分特效不出現粒子。
-- 背景色是 `oklch()`，或背景設在 `<html>` 上時，深色頁面會被當成淺色。
-- checkbox、radio、range 也會觸發粒子。
-- `<dialog>` 彈窗內看不到粒子。
-- echo、diffuse 遇到 emoji 會顯示亂碼。
-- 快速拖曳強度滑桿會超過 `chrome.storage.sync` 的寫入配額。
-- Google Docs 多人編輯時可能追蹤到別人的游標；游標元素被重建後特效不再出現（模擬頁面測得）。
-- 動畫以影格計算，120Hz 螢幕上會快一倍（實測螢幕約 120Hz，「文字迴響」只有約 0.3 秒）。
-- `docs/implementation.md` 仍描述舊的 Method 4，需要更新。
+以下是當時列為「已知但沒處理」的項目，已在後續 PR 修正：
+
+| 問題 | 修法 |
+|---|---|
+| 動畫以影格計算，120Hz 螢幕上快一倍 | 固定每步 1/120 秒，速度與更新率無關（PR #2） |
+| input、textarea 的粒子位置偏移 | mirror 改用 padding box 寬度並扣除捲軸，保留連續空白，處理垂直置中、縮放，並等瀏覽器捲動完再測量 |
+| 低強度時部分特效沒有粒子 | 每次至少產生一顆；原本有粒子的畫面不變 |
+| 深色頁面被當成淺色 | 用 1×1 canvas 換算任何 CSS 顏色，往上找到 `<html>` 和 shadow root 外，並計入半透明圖層；讀不到背景時依文字顏色推測 |
+| checkbox、radio、range 等觸發粒子 | 只接受文字類 input |
+| `<dialog>`、popover、全螢幕內看不到粒子 | canvas 設為 `popover="manual"`，每次產生粒子時重新置頂 |
+| canvas 被頁面移除後失效 | 產生粒子時檢查並加回 |
+| emoji 顯示亂碼 | 以 `Intl.Segmenter` 取最後一個完整字元 |
+| 拖曳強度滑桿超過寫入配額 | 最多每 600 毫秒寫入一次，popup 失去焦點或隱藏時補寫 |
+| Google Docs 追蹤到別人的游標、游標重建後失效 | 只認 `#kix-current-user-cursor-caret`，被重建時重新尋找 |
+| 選字確認後立刻打字，光圈偏一格 | 下一個按鍵或組字開始前，先畫出上一個字 |
+| Google Docs 剛開啟、還沒打字就噴粒子 | 按過第一個鍵之後才開始反應 |
+| 測量用的容器影響 `body > :last-child` 樣式 | 改放在 `<html>` 下，不再放進 `<body>` |
+| `<html>` 設定 `zoom` 時粒子畫錯位置 | 在 canvas 上抵銷縮放 |
+| `docs/implementation.md` 內容過時 | 已更新 |
+
+值得記住的兩件事：
+
+- 真正的工具列 popup 關閉時，在 `pagehide` 裡寫入 `chrome.storage` 會遺失（6 次都沒成功）；在 `blur` 和 `visibilitychange` 寫入則 48 次都成功。把 popup 當成分頁開來測，看不出這個差別。
+- popover 屬性要放在 shadow root 內的 canvas 上。放在外層的話，頁面若有 `::backdrop { backdrop-filter: … }`，打字時整頁會變模糊。
+
+## 已知限制
+
+- `type="search"`、`type="number"` 且文字靠右時，粒子會偏右約 15 到 25px（瀏覽器內建按鈕占的寬度）。
+- 左右書寫方向混排時，粒子可能偏 4 到 12px。
+- 一次確認多個字時，「文字迴響」只顯示最後一個字。
+- 頁面在 `input` 事件中移除輸入框時，最後一個字沒有粒子。
+- 開啟 Google Docs 後，若第一次輸入沒有按鍵事件，那一次可能沒有粒子；按過任何鍵後恢復正常。
+- 頁面呼叫 `document.open()` 後，需要重新整理才會有特效。
+- Google Docs 多人共編與游標重建只在模擬頁面測過。

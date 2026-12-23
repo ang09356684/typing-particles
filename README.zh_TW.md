@@ -27,7 +27,7 @@
 | 全域開關 | 一鍵啟用或停用所有特效 |
 | 多國語系 | 支援 English / 繁中 / 簡中 / 日 / 韓 / 西班牙文，自動偵測瀏覽器語系 |
 | 跨裝置同步 | 設定儲存於 `chrome.storage.sync` |
-| 支援所有輸入框 | `<input>` / `<textarea>` / `contenteditable` |
+| 支援文字輸入框 | `<input>` / `<textarea>` / `contenteditable` |
 | 隱私保護 | 自動跳過 `<input type="password">` |
 | IME 支援 | 組字期間抑制，確認輸入時觸發 |
 | iframe 支援 | `all_frames: true`，子框架中的輸入框同樣生效 |
@@ -113,7 +113,7 @@ typing-particles/
 │       ├── electric.js          # ⚡ 電流脈衝
 │       └── diffuse.js           # 🌀 擴散漸層
 ├── shared/
-│   └── constants.js             # 預設值、特效註冊表
+│   └── constants.js             # 預設設定
 └── prototype/                   # 獨立原型（不隨 Extension 發布）
     ├── index.html
     ├── prototype.js
@@ -149,7 +149,7 @@ typing-particles/
 
 ```javascript
 const MyEffect = {
-  name: 'my-effect',           // 唯一識別碼（對應 EFFECT_REGISTRY）
+  name: 'my-effect',           // 唯一識別碼（EFFECTS 與 popup 使用的 key）
   label: '我的特效',            // 顯示名稱（用於 Popup UI）
   icon: '🎨',                  // Popup 卡片圖示
 
@@ -181,13 +181,12 @@ const MyEffect = {
 ### 新增特效的步驟
 
 1. 在 `content/effects/` 新增 JS 檔（如 `my-effect.js`），實作上述介面
-2. 在 `shared/constants.js` 的 `EFFECT_REGISTRY` 陣列中加入名稱
-3. 在 `manifest.json` 的 `content_scripts.js` 陣列中加入檔案路徑
-4. 在 `content/content.js` 的 `EFFECTS` 物件中加入映射
-5. 在 `popup/popup.html` 的 `effect-list` 中加入按鈕（含 `data-i18n` 屬性）
-6. 在所有 `_locales/*/messages.json` 中加入翻譯 key
-7. 在 `prototype/index.html` 中加入按鈕與 `<script>` 標籤
-8. 在 `prototype/prototype.js` 的 `EFFECTS` 物件中加入映射
+2. 在 `manifest.json` 的 `content_scripts.js` 陣列中加入檔案路徑
+3. 在 `content/content.js` 的 `EFFECTS` 物件中加入映射
+4. 在 `popup/popup.html` 的 `effect-list` 中加入按鈕（含 `data-i18n` 屬性）
+5. 在所有 `_locales/*/messages.json` 中加入翻譯 key
+6. 在 `prototype/index.html` 中加入按鈕與 `<script>` 標籤
+7. 在 `prototype/prototype.js` 的 `EFFECTS` 物件中加入映射
 
 ---
 
@@ -233,7 +232,7 @@ const MyEffect = {
 | `willReadFrequently` 提示 | getImageData 使用 CPU 路徑，更快 |
 | 大字體像素步長 ×2 | 邊緣偵測掃描量減少 75% |
 | Closed Shadow DOM | 頁面 CSS 無法觸發重排 |
-| 背景偵測 DOM 走訪 | 每次輸入一次 `getComputedStyle`，成本可忽略 |
+| 背景偵測 DOM 走訪 | 往上到第一個不透明背景為止，每層一次 `getComputedStyle`，遠低於 0.1ms |
 
 典型快速打字場景（10 次/秒）：每幀渲染 ~100 個粒子，耗時約 0.5-1ms，遠在 16.6ms 幀預算內。
 
@@ -243,7 +242,7 @@ const MyEffect = {
 
 | 限制 | 原因 |
 |---|---|
-| Google Docs / Sheets / Slides | 使用自定義 Canvas 渲染，不觸發標準 `input` 事件 |
+| Google Sheets / Slides | 使用自定義 Canvas 渲染，不觸發標準 `input` 事件（Google Docs 已支援） |
 | Closed Shadow DOM 內的輸入框 | 瀏覽器安全策略禁止外部存取 closed shadow root |
 | Diffuse / Echo 特效在刪除鍵時不觸發 | `e.data` 為 `null`，無字元可渲染 |
 | 某些高度自訂的富文字編輯器（如 Monaco Editor） | 可能使用非標準輸入機制 |
