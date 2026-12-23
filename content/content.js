@@ -73,22 +73,6 @@
 
     // Google Docs: cursor DOM is in top frame, but input events fire in an
     // iframe. Use MutationObserver on the cursor element to detect movement.
-    // Iframes forward the typed character via postMessage so text-based
-    // effects (echo, diffuse) can work.
-    const isInIframe = window !== window.top;
-    if (isInIframe) {
-      // Forward typed character from iframe to top frame
-      document.addEventListener('keydown', (e) => {
-        if (e.ctrlKey || e.altKey || e.metaKey) return;
-        if (e.key.length !== 1) return;
-        try { window.top.postMessage({ type: '__tp_char', key: e.key }, '*'); } catch (_) {}
-      }, true);
-      document.addEventListener('compositionend', (e) => {
-        if (e.data) {
-          try { window.top.postMessage({ type: '__tp_char', key: e.data }, '*'); } catch (_) {}
-        }
-      }, true);
-    }
     if (window === window.top) {
       _initCustomEditorObserver();
     }
@@ -154,14 +138,69 @@
     let lastX = -1, lastY = -1;
     let cursorEl = null;
     let observer = null;
-    let pendingChar = null;  // character received from iframe via postMessage
+    let pendingChar = null;  // last character typed in the Docs iframe, for echo and diffuse
 
-    // Receive typed character from iframe
-    window.addEventListener('message', (e) => {
-      if (e.data && e.data.type === '__tp_char') {
-        pendingChar = e.data.key;
+    function onKey(e) {
+      if (!settings.enabled || e.ctrlKey || e.altKey || e.metaKey) return;
+      if (e.isComposing || e.keyCode === 229) return; // raw IME key, onComposed gets the text
+      if (e.key.length === 1) pendingChar = e.key;
+    }
+
+    function onComposed(e) {
+      if (!settings.enabled || !e.data) return;
+      pendingChar = e.data;
+      // Docs shows the text while it is being composed, so confirming it may not move
+      // the cursor. Give a late move time to use the character, then spawn anyway.
+      setTimeout(() => { if (pendingChar === e.data) spawnAtCursor(); }, 80);
+    }
+
+    // Docs types into a same-origin iframe. Listen to it from here: posting the keys
+    // as messages would let the page, and any site embedding it, read them.
+    // Can run repeatedly: adding the same listener again does nothing.
+    function hookTypingFrame() {
+      const frame = document.activeElement;
+      const doc = frame && frame.tagName === 'IFRAME' ? frame.contentDocument : null; // null if cross-origin
+      if (!doc) return;
+      doc.addEventListener('keydown', onKey, true);
+      doc.addEventListener('compositionend', onComposed, true);
+      // With EditContext, composition events go to that object and never reach the DOM
+      const editContext = doc.activeElement && doc.activeElement.editContext;
+      if (editContext) editContext.addEventListener('compositionend', onComposed);
+    }
+    window.addEventListener('blur', () => setTimeout(hookTypingFrame));
+    hookTypingFrame();
+
+    function spawnAtCursor() {
+      if (!settings.enabled || !cursorEl) return;
+      const rect = cursorEl.getBoundingClientRect();
+      if (rect.height <= 0) return;
+
+      // Throttle
+      const now = performance.now();
+      if (now - _lastInputTime < 16) return;
+      _lastInputTime = now;
+
+      const surface = document.querySelector('.kix-appview-editor') || document.body;
+      const isDarkBg = _detectIsDarkBg(surface);
+      const context = { isDarkBg };
+
+      // Attach character info for text-based effects (echo, diffuse)
+      if (pendingChar) {
+        const cs = window.getComputedStyle(surface);
+        context.char = pendingChar.slice(-1);
+        context.fontFamily = cs.fontFamily || 'Arial';
+        context.fontSize = parseFloat(cs.fontSize) || 14;
+        context.fontWeight = cs.fontWeight || '400';
+        pendingChar = null;
       }
-    });
+
+      ParticleEngine.spawn(
+        rect.left + rect.width * 0.5,
+        rect.top + rect.height * 0.5,
+        settings.intensity,
+        context
+      );
+    }
 
     function findAndObserveCursor() {
       // Find a visible .kix-cursor-caret
@@ -178,6 +217,7 @@
 
       cursorEl = found;
       observer = new MutationObserver(() => {
+        hookTypingFrame();
         if (!settings.enabled) return;
         const rect = cursorEl.getBoundingClientRect();
         if (rect.height <= 0) return;
@@ -188,32 +228,7 @@
         if (x === lastX && y === lastY) return;
         lastX = x;
         lastY = y;
-
-        // Throttle
-        const now = performance.now();
-        if (now - _lastInputTime < 16) return;
-        _lastInputTime = now;
-
-        const surface = document.querySelector('.kix-appview-editor') || document.body;
-        const isDarkBg = _detectIsDarkBg(surface);
-        const context = { isDarkBg };
-
-        // Attach character info for text-based effects (echo, diffuse)
-        if (pendingChar) {
-          const cs = window.getComputedStyle(surface);
-          context.char = pendingChar.slice(-1);
-          context.fontFamily = cs.fontFamily || 'Arial';
-          context.fontSize = parseFloat(cs.fontSize) || 14;
-          context.fontWeight = cs.fontWeight || '400';
-          pendingChar = null;
-        }
-
-        ParticleEngine.spawn(
-          rect.left + rect.width * 0.5,
-          rect.top + rect.height * 0.5,
-          settings.intensity,
-          context
-        );
+        spawnAtCursor();
       });
 
       // Observe style changes (cursor position) and parent changes (cursor recreated)

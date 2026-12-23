@@ -13,8 +13,7 @@ const CaretDetector = (() => {
   ];
 
   function _getMirror() {
-    if (_mirror && document.body && document.body.contains(_mirror)) return _mirror;
-    if (!document.body) return null;
+    if (_mirror && _mirror.isConnected) return _mirror;
     _mirror = document.createElement('div');
     _mirror.id = '__tp_mirror';
     Object.assign(_mirror.style, {
@@ -26,7 +25,16 @@ const CaretDetector = (() => {
       wordWrap: 'break-word',
       overflow: 'hidden'
     });
-    document.body.appendChild(_mirror);
+    // The mirror holds typed text, so keep it out of the page's DOM: inside a closed
+    // shadow root, and outside <body> when the body itself is being edited.
+    // !important: page rules such as `body > div { min-height: 100vh }` must not show it.
+    const host = document.createElement('div');
+    host.style.cssText = 'all:initial!important;position:absolute!important;top:0!important;' +
+      'left:0!important;width:0!important;height:0!important;overflow:hidden!important;' +
+      'visibility:hidden!important;pointer-events:none!important';
+    host.attachShadow({ mode: 'closed' }).appendChild(_mirror);
+    const body = document.body;
+    (body && !body.isContentEditable ? body : document.documentElement).appendChild(host);
     return _mirror;
   }
 
@@ -133,15 +141,91 @@ const CaretDetector = (() => {
     return null;
   }
 
+  /** Box of a node next to the caret: first box of the next node, last box of the previous one. */
+  function _siblingRect(node, last) {
+    let src = node;
+    if (node.nodeType !== Node.ELEMENT_NODE) {
+      src = document.createRange();
+      src.selectNode(node);
+    }
+    const rects = Array.from(src.getClientRects()).filter(r => r.height > 0);
+    return rects[last ? rects.length - 1 : 0] || null;
+  }
+
+  /**
+   * Read-only position for carets Chrome gives no rect for (empty line, next to
+   * an image or chip, start of a text node). Never writes to the page.
+   */
+  function _caretFromNeighbours(range) {
+    let node = range.startContainer;
+    let offset = range.startOffset;
+    const parentOf = n => n.nodeType === Node.ELEMENT_NODE ? n : n.parentElement;
+    const px = v => parseFloat(v) || 0; // 'normal' -> 0
+    const lineOf = cs => px(cs.lineHeight) || px(cs.fontSize) * 1.2;
+    const style = getComputedStyle(parentOf(node));
+    const rtl = style.direction === 'rtl';
+    const line = lineOf(style);
+    const at = (r, after, el) => {
+      let y = r.top + r.height / 2;
+      if (r.height > line * 1.5) {
+        // Taller than the line. An image stands on the text baseline, just below the
+        // caret's middle; before a block of text the caret belongs to its first line.
+        const image = el && /^(img|svg|video|canvas)$/i.test(el.nodeName);
+        y = image || after ? r.bottom - px(style.fontSize) * 0.35 : r.top + line / 2;
+      }
+      return { x: after !== rtl ? r.right : r.left, y };
+    };
+
+    if (node.nodeType === Node.TEXT_NODE) {
+      if (offset < node.length) {
+        const next = document.createRange();
+        next.setStart(node, offset);
+        next.setEnd(node, offset + 1);
+        const r = next.getClientRects()[0];
+        if (r && r.height > 0) return at(r, false);
+      }
+      offset = Array.prototype.indexOf.call(node.parentNode.childNodes, node) + (offset > 0 ? 1 : 0);
+      node = node.parentNode;
+    }
+
+    const kids = node.childNodes;
+    for (let i = offset; i < kids.length; i++) {
+      const r = _siblingRect(kids[i], false);
+      if (r) return at(r, false, kids[i]);
+    }
+    for (let i = offset - 1; i >= 0; i--) {
+      const r = _siblingRect(kids[i], true);
+      if (r) return at(r, true, kids[i]);
+    }
+
+    // Nothing rendered in the container: start of its first line
+    const box = parentOf(node);
+    if (!box) return null;
+    const cs = getComputedStyle(box);
+    const b = box.getBoundingClientRect();
+    const left = b.left + px(cs.borderLeftWidth) + px(cs.paddingLeft);
+    const right = b.right - px(cs.borderRightWidth) - px(cs.paddingRight);
+    const align = cs.textAlign.replace('-webkit-', '');
+    const atRight = align === 'right' || align === (rtl ? 'start' : 'end') || (rtl && align === 'justify');
+    return {
+      x: align === 'center' ? (left + right) / 2 : atRight ? right : left,
+      y: b.top + px(cs.borderTopWidth) + px(cs.paddingTop) + lineOf(cs) / 2
+    };
+  }
+
   /**
    * Get caret coordinates for contenteditable elements.
    * Each method validates that the result is inside the element,
    * so a bad (0,0) from one method falls through to the next.
+   * Only reads: changing the page's DOM or selection here breaks typing.
    */
   function _getCaretFromContentEditable(el) {
-    const sel = window.getSelection();
+    // Inside a shadow root, window.getSelection() only reports a position outside it
+    const root = el.getRootNode();
+    const sel = root.getSelection ? root.getSelection() : window.getSelection();
     if (!sel || sel.rangeCount === 0) return null;
     const range = sel.getRangeAt(0).cloneRange();
+    if (!el.contains(range.startContainer)) return null;
     range.collapse(true);
 
     const elRect = el.getBoundingClientRect();
@@ -181,24 +265,9 @@ const CaretDetector = (() => {
       return { x: bRect.left, y: bRect.top + bRect.height * 0.5 };
     }
 
-    // Method 4: insert a temporary zero-width space to force layout
-    const temp = document.createElement('span');
-    temp.textContent = '\u200B';
-    try {
-      range.insertNode(temp);
-      const tempRect = temp.getBoundingClientRect();
-      temp.parentNode.removeChild(temp);
-      // Restore selection
-      sel.removeAllRanges();
-      sel.addRange(range);
-      if (_accept(tempRect)) {
-        return { x: tempRect.left, y: tempRect.top + tempRect.height * 0.5 };
-      }
-    } catch (_) {
-      if (temp.parentNode) temp.parentNode.removeChild(temp);
-      sel.removeAllRanges();
-      sel.addRange(range);
-    }
+    // Method 4: measure what is next to the caret
+    const near = _caretFromNeighbours(range);
+    if (near && _isInsideElement(near, elRect, 30)) return near;
 
     return null;
   }
@@ -326,6 +395,14 @@ const CaretDetector = (() => {
       return _getCaretFromCustomEditor();
     }
 
+    // input / textarea — before contenteditable: inside an editable host they also
+    // report isContentEditable, but their caret is not in the document selection
+    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+      const pos = _getCaretFromInputable(el);
+      if (pos) return pos;
+      return _getElementFallback(el);
+    }
+
     // contenteditable
     if (el.isContentEditable) {
       const pos = _getCaretFromContentEditable(el);
@@ -334,13 +411,6 @@ const CaretDetector = (() => {
       const rect = el.getBoundingClientRect();
       if (rect.height < 200) return _getElementFallback(el);
       return null;
-    }
-
-    // input / textarea
-    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
-      const pos = _getCaretFromInputable(el);
-      if (pos) return pos;
-      return _getElementFallback(el);
     }
 
     // Element is visible but not an input/contenteditable (e.g. keydown on <body>

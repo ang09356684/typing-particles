@@ -44,6 +44,8 @@ const CanvasManager = (() => {
       display: 'none'
     });
 
+    // Before the first resize: it applies the devicePixelRatio scale to the context
+    _ctx = _canvas.getContext('2d');
     _resizeCanvas();
 
     if (_shadow) {
@@ -53,7 +55,6 @@ const CanvasManager = (() => {
     }
 
     window.addEventListener('resize', _resizeCanvas);
-    _ctx = _canvas.getContext('2d');
   }
 
   function _resizeCanvas() {

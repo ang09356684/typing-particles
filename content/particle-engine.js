@@ -40,6 +40,7 @@ const ParticleEngine = (() => {
       if (!_pool[i].active) {
         _pool[i].active = true;
         _pool[i].custom = {};
+        _pool[i].effect = _currentEffect; // finishes with it even if the setting changes
         _activeCount++;
         return _pool[i];
       }
@@ -93,13 +94,13 @@ const ParticleEngine = (() => {
       _canvasManager.clear();
       const ctx = _canvasManager.getCtx();
 
-      if (ctx && _currentEffect) {
+      if (ctx) {
         for (let i = 0; i < _pool.length; i++) {
           const p = _pool[i];
           if (!p.active) continue;
 
           // Update
-          _currentEffect.update(p);
+          p.effect.update(p);
           p.life++;
 
           if (p.life >= p.maxLife) {
@@ -108,7 +109,7 @@ const ParticleEngine = (() => {
           }
 
           // Render
-          _currentEffect.render(ctx, p);
+          p.effect.render(ctx, p);
         }
       }
     }
